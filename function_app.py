@@ -40,7 +40,7 @@ REQUIRED_TABLES = {"dbo.Clients", "dbo.Projects", "dbo.SupportTickets"}
 # attach blob input and output bindings to the function for reading the baseline and writing the validation report
 @app.blob_input(
     arg_name="baseline",
-    path="migration/baseline.json",
+    path="sql-migration/baseline.json",
     connection="MigrationStorage"
 )
 @app.blob_output(
@@ -59,10 +59,10 @@ def migration_validation(
     if baseline is None:
       logging.error(
         "Baseline file could not be retrieved from "
-        "migration/baseline.json"
+        "sql-migration/baseline.json"
     )
     raise FileNotFoundError(
-        "Missing migration/baseline.json"
+        "Missing sql-migration/baseline.json"
     )
 
     expected = json.loads(baseline.read())
