@@ -56,6 +56,15 @@ def migration_validation(
     report: func.Out[str]
 ):
     # Read the pre-migration baseline from Blob Storage.
+    if baseline is None:
+      logging.error(
+        "Baseline file could not be retrieved from "
+        "migration/baseline.json"
+    )
+    raise FileNotFoundError(
+        "Missing migration/baseline.json"
+    )
+
     expected = json.loads(baseline.read())
 
     if (
