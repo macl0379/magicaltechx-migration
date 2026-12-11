@@ -1,0 +1,6 @@
+// Expected results for the migration validation function
+{
+    "dbo.Clients": 8,
+    "dbo.Projects": 9,
+    "dbo.SupportTickets": 9
+}

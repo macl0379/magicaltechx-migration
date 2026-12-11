@@ -1,52 +1,51 @@
-import azure.functions as func
 import json
 import logging
 from datetime import datetime, timezone
 
+import azure.functions as func
+
 app = func.FunctionApp()
 
+REQUIRED_TABLES = {"dbo.Clients", "dbo.Projects", "dbo.SupportTickets"}
 
-
-# Run function every 5 minutes to validate the migration record counts
+# run function every 5 minutes to validate the migration record counts
 @app.function_name(name="MigrationValidation")
 @app.timer_trigger(
-    schedule="0 */5 * * * *",
+    schedule="0 */2 * * * *",
     arg_name="timer",
     run_on_startup=False
 )
 
-# Run query in sql db
+# get all records from the migrated Azure SQL database for the required tables
 @app.sql_input(
     arg_name="records",
     command_text="""
-        SELECT 'Customers' AS TableName,
-               COUNT(*) AS RecordCount
-        FROM dbo.Customers
+        SELECT 'dbo.Clients' AS TableName, COUNT_BIG(*) AS RecordCount
+        FROM dbo.Clients
 
         UNION ALL
 
-        SELECT 'Projects', COUNT(*)
+        SELECT 'dbo.Projects', COUNT_BIG(*)
         FROM dbo.Projects
 
         UNION ALL
 
-        SELECT 'SupportTickets', COUNT(*)
+        SELECT 'dbo.SupportTickets', COUNT_BIG(*)
         FROM dbo.SupportTickets
     """,
     command_type="Text",
     connection_string_setting="SqlConnectionString"
 )
 
+# attach blob input and output bindings to the function for reading the baseline and writing the validation report
 @app.blob_input(
     arg_name="baseline",
     path="migration/baseline.json",
     connection="MigrationStorage"
 )
-
-# add date stamp to report name to avoid overwriting previous reports
 @app.blob_output(
     arg_name="report",
-    path="migration/reports/validation-{rand-guid}.json",
+    path="project-files/reports/validation-{rand-guid}.json",
     connection="MigrationStorage"
 )
 
@@ -56,57 +55,56 @@ def migration_validation(
     baseline: func.InputStream,
     report: func.Out[str]
 ):
-    # Retrieve original on-premises record counts
-    expected_counts = json.loads(baseline.read())
+    # Read the pre-migration baseline from Blob Storage.
+    expected = json.loads(baseline.read())
 
-    required_tables = {
-        "Customers",
-        "Projects",
-        "SupportTickets"
-    }
-
-    # Ensure the baseline contains all required tables
-    if set(expected_counts) != required_tables:
+    if (
+        not isinstance(expected, dict)
+        or set(expected) != REQUIRED_TABLES
+        or any(type(count) is not int or count < 0
+               for count in expected.values())
+    ):
         raise ValueError("Invalid migration baseline")
 
-    # Retrieve migrated record counts
-    actual_counts = {}
+    # Read exact row counts from the migrated Azure SQL database.
+    actual = {}
 
     for row in records:
         data = json.loads(row.to_json())
+        actual[data["TableName"]] = data["RecordCount"]
 
-        actual_counts[data["TableName"]] = data["RecordCount"]
-
-    # Compare record counts
+    # Compare expected and actual counts, including missing tables.
     results = []
 
-    for table, expected in expected_counts.items():
-        actual = actual_counts.get(table)
-
+    for table, expected_count in expected.items():
+        actual_count = actual.get(table)
         results.append({
             "table": table,
-            "expected": expected,
-            "actual": actual,
-            "status": "PASS" if actual == expected else "FAIL"
+            "expected": expected_count,
+            "actual": actual_count,
+            "difference": (
+                actual_count - expected_count
+                if actual_count is not None else None
+            ),
+            "status": "PASS" if actual_count == expected_count else "FAIL"
         })
 
-    # Determine overall migration validation status
-    passed = all(
-        result["status"] == "PASS"
-        for result in results
+    passed = (
+        set(actual) == REQUIRED_TABLES
+        and all(result["status"] == "PASS" for result in results)
     )
 
-    # Generate validation report
     validation_report = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "status": "PASS" if passed else "FAIL",
+        "expected_total": sum(expected.values()),
+        "actual_total": sum(actual.values()),
         "results": results
     }
 
-    # Write report to Blob Storage
+    # Store one report per execution.
     report.set(json.dumps(validation_report, indent=4))
 
-    # Record execution results
     if passed:
         logging.info("Migration record count validation passed.")
     else:
